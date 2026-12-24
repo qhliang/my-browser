@@ -1250,7 +1250,11 @@ async fn run_pipeline(cli: &Cli, file: &str, continue_on_error: bool) -> Result<
                 OutputFormat::Plain => "plain",
             })
             .arg("--port")
-            .arg(effective_port(cli).to_string())
+            .arg(effective_port(cli).to_string());
+        if let Some(url) = &cli.server_url {
+            command.arg("--url").arg(url);
+        }
+        command
             .args(&tokens)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())

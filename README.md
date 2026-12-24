@@ -142,6 +142,8 @@ tests / examples          # P0 引擎安装/启动验证
 - [x] P1：CLI + server、后台守护/自动启动、会话池、快照/refs、核心浏览/交互/内容命令、鉴权、空闲清理、结构化提取、流水线
 - [ ] P2：cookie/会话导入导出、下载、资源提取、搜索宏、GEO/代理会话覆盖（当前支持 locale 与 sessionKey 代理一致）、console/errors、trace、OpenClaw 兼容、auth vault、Camoucat 159 字体分组/启动 prefs 完整对齐
 
-**已实测（macOS x86_64，Camoucat 159.0-beta.48）**：`install` 改名与重签、`server start --background`/`stop`/自动拉起、`open`（首轮与缓存指纹后的快速重开）、`snapshot` 生成 `eN`、`click`/`type`/`fill`/`hover`/`press`/`select`/`scroll`/`wait`/`eval`、`screenshot`、`get-url`/`get-text`/`get-links`/`get-tabs`、`navigate`/`back`/`forward`/`refresh`、`extract-structured`、`run` 流水线、`close` 后浏览器进程退出；`ps` 扫描无 `camoufox`/`camoucat`（仅 `MyBrowser.app/.../mybrowser` 与 profile 路径）。
+**已实测 macOS x86_64（Camoucat 159.0-beta.48）**：`install` 改名与重签、`server start --background`/`stop`/自动拉起、`open`、`snapshot` 生成 `eN`、`click`/`type`/`fill`/`hover`/`press`/`select`/`scroll`/`wait`/`eval`、`screenshot`、`get-url`/`get-text`/`get-links`/`get-tabs`、`navigate`/`back`/`forward`/`refresh`、`extract-structured`、`run` 流水线、`close` 后浏览器进程退出；`ps` 无 `camoufox`/`camoucat`（仅 `MyBrowser.app/.../mybrowser`）。
 
-**待验证**：Linux 容器/主机上的安装与启动（同一套 Unix 代码路径；Linux 归档改名逻辑已有单测覆盖）。
+**已实测 Linux x86_64（Docker Debian bookworm 容器，Camoucat 159.0-beta.48）**：同一归档本地安装路径，`engine/` 根目录仅保留必需的 `camoucat.cfg` 资源文件（被 `omni.ja` 引用），可执行文件只剩 `mybrowser`；`open`（首次 ~1.4–2.8s）、`snapshot`/`click`/`type`/`eval`/`screenshot` 正常；`/proc/<pid>/exe` 与 `/proc/*/cmdline` 扫描无 `camoucat`/`camoufox`，所有浏览器主/子进程均可执行路径 `.../engine/mybrowser`。
+
+**已知待办（P2）**：Camoucat 159 字体分组（`fonts/groups.json`）与启动 prefs（`CAMOU_PREFS_*`）尚未完全对齐旧 Rust 驱动的字体/fingerprint 风格；Linux 目前依赖系统 fontconfig 回退，反检测字体一致性仍待补齐。

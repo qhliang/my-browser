@@ -30,16 +30,31 @@ fn is_elf(path: &Path) -> bool {
     file.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF"
 }
 
-/// Removes the upstream shell wrapper when the real binary (`<name>-bin`)
-/// exists next to it. The ELF itself keeps working when invoked directly.
+/// Removes the upstream wrapper/duplicate when the real binary
+/// (`<name>-bin`) exists next to it.
+///
+/// Linux 159 archives ship both `camoucat` and `camoucat-bin` as identical
+/// ELFs (older bundles had a shell wrapper instead). We launch the renamed
+/// `-bin`, so the sibling `camoucat` file must not survive either: process
+/// scanners look for executables named like the upstream browser.
 fn drop_wrapper_scripts(root: &Path) {
     for alias in ["camoucat", "camoufox"] {
         let wrapper = root.join(alias);
         let binary = root.join(format!("{alias}-bin"));
-        if wrapper.is_file() && binary.is_file() && !is_elf(&wrapper) {
+        if !wrapper.is_file() || !binary.is_file() {
+            continue;
+        }
+        if is_elf(&binary) {
             if let Err(error) = fs::remove_file(&wrapper) {
-                tracing::warn!("could not remove wrapper {}: {error}", wrapper.display());
+                tracing::warn!("could not remove duplicate {}: {error}", wrapper.display());
             }
+        } else if is_elf(&wrapper) {
+            // Unexpected layout where the real ELF lacks the `-bin` suffix.
+            if let Err(error) = fs::remove_file(&binary) {
+                tracing::warn!("could not remove wrapper {}: {error}", binary.display());
+            }
+        } else if let Err(error) = fs::remove_file(&wrapper) {
+            tracing::warn!("could not remove wrapper {}: {error}", wrapper.display());
         }
     }
 }
@@ -52,6 +67,21 @@ fn rename_unix_windows_executables(root: &Path) -> Result<()> {
     for (alias, brand) in EXECUTABLE_ALIASES {
         let source = root.join(alias);
         let target = root.join(brand);
+        if source.is_file() && !target.exists() {
+            fs::rename(&source, &target).map_err(|e| {
+                CamoufoxError::Io(format!(
+                    "rename {} -> {}: {e}",
+                    source.display(),
+                    target.display()
+                ))
+            })?;
+        }
+    }
+    // Fallback for a layout whose real executable is plain `<alias>` (the
+    // `-bin` sibling was not the real ELF).
+    for alias in ["camoucat", "camoufox"] {
+        let source = root.join(alias);
+        let target = root.join("mybrowser");
         if source.is_file() && !target.exists() {
             fs::rename(&source, &target).map_err(|e| {
                 CamoufoxError::Io(format!(
@@ -284,5 +314,22 @@ mod tests {
         }
         assert!(root.join("camoucat.cfg").is_file());
         assert!(root.join("addons").join("camoucat-seed").is_file());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn duplicate_elf_sibling_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("camoucat"), b"\x7fELFsame").unwrap();
+        fs::write(root.join("camoucat-bin"), b"\x7fELFsame").unwrap();
+        fs::write(root.join("camoucat.cfg"), "pref('x', true);").unwrap();
+
+        rebrand_engine_tree(root).unwrap();
+
+        assert!(root.join("mybrowser").is_file());
+        assert!(!root.join("camoucat").exists());
+        assert!(!root.join("camoucat-bin").exists());
+        assert!(root.join("camoucat.cfg").is_file());
     }
 }

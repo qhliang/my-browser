@@ -158,7 +158,8 @@ pub async fn download_parallel(url: &str, dest: &Path, show_progress: bool) -> R
 
     let client = reqwest::Client::builder()
         .user_agent(concat!("camoufox-rust/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(900))
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| CamoufoxError::Http(e.to_string()))?;
 
@@ -197,16 +198,21 @@ pub async fn download_parallel(url: &str, dest: &Path, show_progress: bool) -> R
         .step_by(CHUNK_BYTES as usize)
         .map(|start| (start, (start + CHUNK_BYTES - 1).min(total - 1)))
         .collect();
-    let file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(dest)
-        .await
-        .map_err(|e| CamoufoxError::Io(e.to_string()))?;
-    file.set_len(total)
-        .await
-        .map_err(|e| CamoufoxError::Io(e.to_string()))?;
+    // Create/truncate once; each chunk task opens its OWN handle below.
+    // (`File::try_clone` shares the file offset on Unix, so concurrent
+    // seek+write through clones corrupts the archive.)
+    {
+        let file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(dest)
+            .await
+            .map_err(|e| CamoufoxError::Io(e.to_string()))?;
+        file.set_len(total)
+            .await
+            .map_err(|e| CamoufoxError::Io(e.to_string()))?;
+    }
     let started = SystemTime::now();
     let done_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let total_chunks = chunks.len();
@@ -220,13 +226,12 @@ pub async fn download_parallel(url: &str, dest: &Path, show_progress: bool) -> R
         futures_util::stream::iter(chunks.into_iter().enumerate().map(|(index, (start, end))| {
             let client = client.clone();
             let url = url.to_string();
-            let file = file.try_clone();
+            let dest = dest.to_path_buf();
             let done_bytes = done_bytes.clone();
             async move {
-                let file = file.await.map_err(|e| CamoufoxError::Io(e.to_string()))?;
                 let expect = end - start + 1;
                 let mut last_error = String::new();
-                for attempt in 1..=6u32 {
+                for attempt in 1..=8u32 {
                     let result: Result<()> = async {
                         let response = client
                             .get(&url)
@@ -234,14 +239,15 @@ pub async fn download_parallel(url: &str, dest: &Path, show_progress: bool) -> R
                             .send()
                             .await
                             .map_err(|e| CamoufoxError::Download(format!("chunk {index}: {e}")))?;
-                        if !response.status().is_success() {
+                        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                             return Err(CamoufoxError::Download(format!(
-                                "chunk {index}: status {}",
+                                "chunk {index}: expected 206, got {}",
                                 response.status()
                             )));
                         }
-                        let mut out = file
-                            .try_clone()
+                        let mut out = tokio::fs::OpenOptions::new()
+                            .write(true)
+                            .open(&dest)
                             .await
                             .map_err(|e| CamoufoxError::Io(e.to_string()))?;
                         out.seek(std::io::SeekFrom::Start(start))
@@ -277,14 +283,16 @@ pub async fn download_parallel(url: &str, dest: &Path, show_progress: bool) -> R
                         Err(error) => {
                             last_error = error.to_string();
                             tracing::warn!(
-                                "chunk {index} attempt {attempt}/6 failed: {last_error}"
+                                "chunk {index} attempt {attempt}/8 failed: {last_error}"
                             );
-                            tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+                            if attempt < 8 {
+                                tokio::time::sleep(Duration::from_secs(attempt as u64)).await;
+                            }
                         }
                     }
                 }
                 Err(CamoufoxError::Download(format!(
-                    "chunk {index} failed after 6 attempts: {last_error}"
+                    "chunk {index} failed after 8 attempts: {last_error}"
                 )))
             }
         }))
