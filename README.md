@@ -64,6 +64,39 @@ mybrowser run flow.txt
 echo "get-url" | mybrowser run -
 ```
 
+### Cookie 导入导出
+
+```bash
+# 导出当前标签页 cookie（Playwright JSON 数组）到文件
+mybrowser cookie export --path cookies.json
+# 导出为 Netscape cookie 文件（curl / yt-dlp 通用）
+mybrowser cookie export --path cookies.txt --file-format netscape
+# 直接打印（--format json 输出数组）
+mybrowser cookie list --format json
+
+# 导入（自动识别 Playwright JSON 数组 / {cookies:[...]} / Netscape 文本；`-` 读 stdin）
+mybrowser cookie import cookies.txt
+mybrowser cookie import cookies.json
+cat cookies.txt | mybrowser cookie import -
+# 清空当前标签页所在浏览器上下文的所有 cookie
+mybrowser cookie clear
+```
+
+> 导入时 `expires` 缺省或 `-1` 按会话 cookie 处理（不会把负数过期时间传给 Firefox）；超过 400 天的过期时间会截断为 399 天（Firefox 会静默丢弃超过 400 天的 cookie）。导出 JSON 中 `expires` 为秒级 Unix 时间戳，`-1` 表示会话 cookie。
+
+### 会话保存/加载
+
+会话文件保存在 `~/.mybrowser/sessions/<name>.json`（权限 0600，格式与 camofox-browser v1 兼容：`version/sessionName/userId/tabId/savedAt/cookies`）：
+
+```bash
+mybrowser session save gmail           # 保存当前标签页 cookie 到 gmail.json
+mybrowser session load gmail           # 把 gmail.json 的 cookie 导入当前标签页
+mybrowser session list                 # 列出本地会话（name/size/modified）
+mybrowser session delete gmail --force # 删除（非交互环境必须 --force）
+```
+
+> 会话文件只保存 cookie（原项目 `localStorage`/`sessionStorage` 字段保留为 null 占位）；登录态通常由 cookie 承载。
+
 ## 引擎下载与改名
 
 安装目录默认 `~/.mybrowser/engine`（`MYBROWSER_HOME` 可改根目录，`MYBROWSER_INSTALL_DIR` 直接指定引擎目录）。
@@ -100,6 +133,7 @@ echo "get-url" | mybrowser run -
 | `MYBROWSER_MAX_TABS` | `10` | 每个会话最大标签页数 |
 | `MYBROWSER_SESSION_TIMEOUT_SECS` | `1800` | 会话空闲清理秒数 |
 | `MYBROWSER_MAX_SNAPSHOT_CHARS` | `80000` | 快照最大字符数 |
+| `MYBROWSER_MAX_BODY_BYTES` | `524288` | 请求体上限（cookie 批量导入最多 500 条） |
 | `MYBROWSER_OS` | 未设置（随机） | 指纹伪装 OS，逗号分隔：`windows,macos,linux` |
 | `MYBROWSER_ENGINE_VERSION` | 最新稳定 | 固定引擎 release（如 `159.0-beta.52`，允许 prerelease） |
 | `MYBROWSER_ENGINE_ZIP` | 未设置 | 使用本地已有 zip 安装引擎 |
@@ -125,6 +159,11 @@ echo "get-url" | mybrowser run -
 - `GET /tabs/:tabId/stats?userId=`
 - `POST /tabs/:tabId/back|forward|refresh`
 - `POST /tabs/:tabId/extract-structured` `{userId, schema}`
+- `GET /tabs/:tabId/cookies?userId=` → cookie 数组（Playwright 格式）
+- `POST /tabs/:tabId/cookies` / `POST /tabs/:tabId/restore-cookies` `{userId, cookies}` → `{ok, tabId, count}`
+- `DELETE /tabs/:tabId/cookies?userId=` → 清空该上下文 cookie
+- `POST /sessions/:userId/cookies` `{cookies, tabId?}` → `{ok, userId, tabId, count}`（不传 tabId 时要求该用户恰好只有一个标签页）
+- 兼容旧路径：`POST /import-cookies` `{userId, tabId, cookies}`、`POST /export-cookies` `{userId, tabId}`
 
 ## 工程结构
 
@@ -140,9 +179,10 @@ tests / examples          # P0 引擎安装/启动验证
 
 - [x] P0：引擎下载/离线安装、改名、原生 Juggler 启动验证
 - [x] P1：CLI + server、后台守护/自动启动、会话池、快照/refs、核心浏览/交互/内容命令、鉴权、空闲清理、结构化提取、流水线
-- [ ] P2：cookie/会话导入导出、下载、资源提取、搜索宏、GEO/代理会话覆盖（当前支持 locale 与 sessionKey 代理一致）、console/errors、trace、OpenClaw 兼容、auth vault、Camoucat 159 字体分组/启动 prefs 完整对齐
+- [x] Cookie 导入导出（Playwright JSON + Netscape cookie 文件）、本地会话 save/load/list/delete
+- [ ] P2：下载/资源提取、搜索宏、GEO/代理会话覆盖（当前支持 locale 与 sessionKey 代理一致）、console/errors、trace、OpenClaw 兼容、auth vault、Camoucat 159 字体分组/启动 prefs 完整对齐
 
-**已实测 macOS x86_64（Camoucat 159.0-beta.48）**：`install` 改名与重签、`server start --background`/`stop`/自动拉起、`open`、`snapshot` 生成 `eN`、`click`/`type`/`fill`/`hover`/`press`/`select`/`scroll`/`wait`/`eval`、`screenshot`、`get-url`/`get-text`/`get-links`/`get-tabs`、`navigate`/`back`/`forward`/`refresh`、`extract-structured`、`run` 流水线、`close` 后浏览器进程退出；`ps` 无 `camoufox`/`camoucat`（仅 `MyBrowser.app/.../mybrowser`）。
+**已实测 macOS x86_64（Camoucat 159.0-beta.48）**：`install` 改名与重签、`server start --background`/`stop`/自动拉起、`open`、`snapshot` 生成 `eN`、`click`/`type`/`fill`/`hover`/`press`/`select`/`scroll`/`wait`/`eval`、`screenshot`、`get-url`/`get-text`/`get-links`/`get-tabs`、`navigate`/`back`/`forward`/`refresh`、`extract-structured`、`run` 流水线、`close` 后浏览器进程退出；`ps` 无 `camoufox`/`camoucat`（仅 `MyBrowser.app/.../mybrowser`）。Cookie 导出/导入（Playwright JSON 与 Netscape，含 HttpOnly、会话 cookie、超长过期时间截断）、`cookie clear`、`session save/load/list/delete`（文件权限 0600）以及 `/sessions/:userId/cookies` 等接口均已用真实浏览器验证。
 
 **已实测 Linux x86_64（Docker Debian bookworm 容器，Camoucat 159.0-beta.48）**：同一归档本地安装路径，`engine/` 根目录仅保留必需的 `camoucat.cfg` 资源文件（被 `omni.ja` 引用），可执行文件只剩 `mybrowser`；`open`（首次 ~1.4–2.8s）、`snapshot`/`click`/`type`/`eval`/`screenshot` 正常；`/proc/<pid>/exe` 与 `/proc/*/cmdline` 扫描无 `camoucat`/`camoufox`，所有浏览器主/子进程均可执行路径 `.../engine/mybrowser`。
 

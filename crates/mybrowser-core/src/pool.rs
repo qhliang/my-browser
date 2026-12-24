@@ -926,6 +926,63 @@ impl ContextPool {
         Ok(json!({ "ok": true, "url": tab.page.url().unwrap_or_default() }))
     }
 
+    // ---- cookies ---------------------------------------------------------
+
+    /// Exports the browser context cookies for a tab (Playwright JSON shape).
+    pub async fn cookies(&self, tab: &Arc<TabState>) -> Result<Vec<Value>> {
+        tab.touch();
+        let _lock = tab.lock.lock().await;
+        let cookies = tab.page.cookies().await?;
+        Ok(cookies)
+    }
+
+    /// Imports Playwright-style cookies into the tab's browser context.
+    pub async fn import_cookies(&self, tab: &Arc<TabState>, cookies: &[Value]) -> Result<usize> {
+        let normalized = crate::cookies::normalize_cookies(cookies)?;
+        tab.touch();
+        let _lock = tab.lock.lock().await;
+        tab.page.add_cookies(&normalized).await?;
+        Ok(normalized.len())
+    }
+
+    /// Deletes every cookie in the tab's browser context.
+    pub async fn clear_cookies(&self, tab: &Arc<TabState>) -> Result<()> {
+        tab.touch();
+        let _lock = tab.lock.lock().await;
+        tab.page.clear_cookies().await?;
+        Ok(())
+    }
+
+    /// Resolves a tab for a user: explicit `tabId`, or the user's only open
+    /// tab. Zero or multiple tabs without an explicit id are rejected (same
+    /// semantics as camofox-browser's session cookie import).
+    pub fn resolve_user_tab(
+        &self,
+        user_id: &str,
+        tab_id: Option<&str>,
+    ) -> Result<(Arc<BrowserSession>, Arc<TabState>)> {
+        if let Some(tab_id) = tab_id.map(str::trim).filter(|s| !s.is_empty()) {
+            return self
+                .find_tab(user_id, tab_id)
+                .ok_or_else(|| Error::NotFound("Tab not found".into()));
+        }
+        let mut tabs: Vec<(Arc<BrowserSession>, Arc<TabState>)> = Vec::new();
+        for session in self.list_sessions_for_user(user_id) {
+            for tab in session.tabs.lock().values() {
+                tabs.push((session.clone(), tab.clone()));
+            }
+        }
+        match tabs.len() {
+            0 => Err(Error::Conflict(
+                "No active session: create a tab via POST /tabs first".into(),
+            )),
+            1 => Ok(tabs.remove(0)),
+            _ => Err(Error::Conflict(
+                "Multiple active browser contexts exist for this user; provide tabId".into(),
+            )),
+        }
+    }
+
     /// Structured extraction without arbitrary JS (phase 2 lightweight form).
     pub async fn extract_structured(&self, tab: &Arc<TabState>, schema: &Value) -> Result<Value> {
         tab.touch();

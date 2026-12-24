@@ -103,7 +103,7 @@ impl Config {
             max_concurrent_per_user: env_parse("MYBROWSER_MAX_CONCURRENT_PER_USER").unwrap_or(3),
             max_snapshot_chars: env_parse("MYBROWSER_MAX_SNAPSHOT_CHARS").unwrap_or(80_000),
             max_snapshot_nodes: env_parse("MYBROWSER_MAX_SNAPSHOT_NODES").unwrap_or(2_000),
-            max_body_bytes: env_parse("MYBROWSER_MAX_BODY_BYTES").unwrap_or(100 * 1024),
+            max_body_bytes: env_parse("MYBROWSER_MAX_BODY_BYTES").unwrap_or(512 * 1024),
             download_ttl_secs: env_parse("MYBROWSER_DOWNLOAD_TTL_SECS").unwrap_or(86_400),
             max_download_size_mb: env_parse("MYBROWSER_MAX_DOWNLOAD_SIZE_MB").unwrap_or(100),
             profile_root: paths::profiles_dir(),

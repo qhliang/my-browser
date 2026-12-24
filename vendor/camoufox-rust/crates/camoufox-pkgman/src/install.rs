@@ -144,8 +144,8 @@ impl Default for CamoufoxFetcher {
 
 /// Size of each ranged chunk (bytes) and default concurrency for the
 /// multi-connection downloader below.
-const CHUNK_BYTES: u64 = 8 * 1024 * 1024;
-const DOWNLOAD_CONCURRENCY: usize = 24;
+const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+const DOWNLOAD_CONCURRENCY: usize = 16;
 
 /// Downloads a large release asset using parallel HTTP range requests.
 ///
@@ -156,10 +156,14 @@ pub async fn download_parallel(url: &str, dest: &Path, show_progress: bool) -> R
     use futures_util::StreamExt;
     use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
+    // HTTP/1.1 + no idle pooling: GitHub's HTTP/2 edge occasionally resets
+    // multiplexed range requests under load ("error sending request").
     let client = reqwest::Client::builder()
         .user_agent(concat!("camoufox-rust/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(240))
+        .http1_only()
+        .pool_max_idle_per_host(0)
         .build()
         .map_err(|e| CamoufoxError::Http(e.to_string()))?;
 
@@ -231,7 +235,7 @@ pub async fn download_parallel(url: &str, dest: &Path, show_progress: bool) -> R
             async move {
                 let expect = end - start + 1;
                 let mut last_error = String::new();
-                for attempt in 1..=8u32 {
+                for attempt in 1..=10u32 {
                     let result: Result<()> = async {
                         let response = client
                             .get(&url)
@@ -429,7 +433,19 @@ impl CamoufoxFetcher {
                 tracing::info!("using local engine archive {}", path.display());
             }
             (None, Some(url)) => {
-                download_parallel(url, &zip_path, true).await?;
+                if let Err(error) = download_parallel(url, &zip_path, true).await {
+                    tracing::warn!("parallel download failed ({error}); falling back to single-stream download");
+                    let mut file = std::fs::File::create(&zip_path)
+                        .map_err(|e| CamoufoxError::Io(e.to_string()))?;
+                    webdl(
+                        url,
+                        "Downloading mybrowser engine...",
+                        true,
+                        Some(&mut file),
+                        5,
+                    )
+                    .await?;
+                }
             }
             _ => unreachable!(),
         }
@@ -679,5 +695,70 @@ mod tests {
             std::fs::read_to_string(out.join("hello.txt")).unwrap(),
             "hello"
         );
+    }
+
+    #[tokio::test]
+    async fn parallel_download_reassembles_ranges_without_corruption() {
+        let total = CHUNK_BYTES as usize + 12_345;
+        let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shared = std::sync::Arc::new(data.clone());
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let data = shared.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    loop {
+                        let n = socket.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&chunk[..n]);
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&request);
+                    let range = text.lines().find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("range: bytes=")
+                            .map(|value| value.trim().to_string())
+                    });
+                    let (start, end) = range
+                        .and_then(|value| {
+                            let (start, end) = value.split_once('-')?;
+                            Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?))
+                        })
+                        .unwrap_or((0, data.len() - 1));
+                    let end = end.min(data.len() - 1);
+                    let body = &data[start..=end];
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len(),
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("download.bin");
+        download_parallel(&format!("http://{addr}/engine.zip"), &dest, false)
+            .await
+            .unwrap();
+        let downloaded = std::fs::read(&dest).unwrap();
+        assert_eq!(downloaded.len(), data.len());
+        assert!(downloaded == data, "downloaded bytes differ from source");
+        server.abort();
     }
 }

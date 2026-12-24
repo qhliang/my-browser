@@ -158,6 +158,16 @@ pub fn build_app(state: AppState) -> Router {
             "/tabs/{tab_id}/extract-structured",
             post(extract_structured),
         )
+        .route(
+            "/tabs/{tab_id}/cookies",
+            get(export_cookies)
+                .post(restore_cookies)
+                .delete(clear_cookies),
+        )
+        .route("/tabs/{tab_id}/restore-cookies", post(restore_cookies))
+        .route("/sessions/{user_id}/cookies", post(import_session_cookies))
+        .route("/import-cookies", post(import_cookies_legacy))
+        .route("/export-cookies", post(export_cookies_legacy))
         .route("/sessions/{user_id}", axum::routing::delete(close_user))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -745,6 +755,111 @@ async fn extract_structured(
     Ok(Json(
         state.pool.extract_structured(&tab, &body.schema).await?,
     ))
+}
+
+// ---- cookies ------------------------------------------------------------
+
+async fn export_cookies(
+    State(state): State<AppState>,
+    Path(tab_id): Path<String>,
+    Query(query): Query<TabQuery>,
+) -> ApiResult<Value> {
+    let user_id = require_user(query.user_id)?;
+    let (_session, tab) = find_tab(&state, &user_id, &tab_id)?;
+    let cookies = state.pool.cookies(&tab).await?;
+    Ok(Json(json!(cookies)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CookiesBody {
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+    cookies: Vec<Value>,
+}
+
+async fn restore_cookies(
+    State(state): State<AppState>,
+    Path(tab_id): Path<String>,
+    Json(body): Json<CookiesBody>,
+) -> ApiResult<Value> {
+    let user_id = require_user(body.user_id)?;
+    let (session, tab) = find_tab(&state, &user_id, &tab_id)?;
+    let count = state.pool.import_cookies(&tab, &body.cookies).await?;
+    session.touch_now();
+    Ok(Json(json!({
+        "ok": true,
+        "tabId": tab_id,
+        "count": count,
+    })))
+}
+
+async fn clear_cookies(
+    State(state): State<AppState>,
+    Path(tab_id): Path<String>,
+    Query(query): Query<TabQuery>,
+) -> ApiResult<Value> {
+    let user_id = require_user(query.user_id)?;
+    let (_session, tab) = find_tab(&state, &user_id, &tab_id)?;
+    state.pool.clear_cookies(&tab).await?;
+    Ok(Json(json!({ "ok": true, "tabId": tab_id })))
+}
+
+async fn import_session_cookies(
+    State(state): State<AppState>,
+    Path(user_id): Path<String>,
+    Json(body): Json<CookiesBody>,
+) -> ApiResult<Value> {
+    let (session, tab) = state
+        .pool
+        .resolve_user_tab(&user_id, body.tab_id.as_deref())?;
+    let count = state.pool.import_cookies(&tab, &body.cookies).await?;
+    session.touch_now();
+    Ok(Json(json!({
+        "ok": true,
+        "userId": user_id,
+        "tabId": tab.id,
+        "count": count,
+    })))
+}
+
+async fn import_cookies_legacy(
+    State(state): State<AppState>,
+    Json(body): Json<CookiesBody>,
+) -> ApiResult<Value> {
+    let user_id = require_user(body.user_id)?;
+    let tab_id = body
+        .tab_id
+        .as_deref()
+        .ok_or_else(|| Error::BadRequest("tabId required".into()))?;
+    let (_session, tab) = find_tab(&state, &user_id, tab_id)?;
+    let count = state.pool.import_cookies(&tab, &body.cookies).await?;
+    Ok(Json(json!({ "ok": true, "tabId": tab_id, "count": count })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportCookiesLegacyBody {
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+}
+
+async fn export_cookies_legacy(
+    State(state): State<AppState>,
+    Json(body): Json<ExportCookiesLegacyBody>,
+) -> ApiResult<Value> {
+    let user_id = require_user(body.user_id)?;
+    let tab_id = body
+        .tab_id
+        .as_deref()
+        .ok_or_else(|| Error::BadRequest("tabId required".into()))?;
+    let (_session, tab) = find_tab(&state, &user_id, tab_id)?;
+    let cookies = state.pool.cookies(&tab).await?;
+    Ok(Json(json!(cookies)))
 }
 
 /// Default path helpers used by the CLI's active-tab logic.

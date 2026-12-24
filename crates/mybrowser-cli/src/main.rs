@@ -1,8 +1,8 @@
 //! `mybrowser` — unified CLI + server launcher.
 
 use std::fs::OpenOptions;
-use std::io::Read;
-use std::path::PathBuf;
+use std::io::{IsTerminal, Read};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -198,6 +198,16 @@ enum Commands {
         #[arg(long)]
         tab: Option<String>,
     },
+    /// Import/export browser cookies (JSON or Netscape format)
+    Cookie {
+        #[command(subcommand)]
+        command: CookieCommand,
+    },
+    /// Save/load/list/delete local browser sessions (cookie snapshots)
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
     /// Execute a pipeline script (one command per line)
     Run {
         file: String,
@@ -233,6 +243,69 @@ enum ServerCommand {
     Stop,
     /// Show server status
     Status,
+}
+
+#[derive(Subcommand, Debug)]
+enum CookieCommand {
+    /// Export cookies from the active tab (or a specific tab)
+    Export {
+        /// Tab id (defaults to the active tab)
+        tab_id: Option<String>,
+        /// Write cookies to a file instead of stdout
+        #[arg(long)]
+        path: Option<String>,
+        /// File format for --path
+        #[arg(long, value_enum, default_value = "json")]
+        file_format: CookieFileFormat,
+    },
+    /// Import cookies from a JSON (Playwright array) or Netscape cookie file
+    Import {
+        /// Cookie file path, or `-` for stdin
+        file: String,
+        /// Tab id (defaults to the active tab)
+        tab_id: Option<String>,
+    },
+    /// List cookies in the active tab (same as export without a file)
+    List {
+        /// Tab id (defaults to the active tab)
+        tab_id: Option<String>,
+    },
+    /// Delete all cookies in the active tab's browser context
+    Clear {
+        /// Tab id (defaults to the active tab)
+        tab_id: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum CookieFileFormat {
+    Json,
+    Netscape,
+}
+
+#[derive(Subcommand, Debug)]
+enum SessionCommand {
+    /// Save the active tab's cookies to ~/.mybrowser/sessions/<name>.json
+    Save {
+        name: String,
+        /// Tab id (defaults to the active tab)
+        tab_id: Option<String>,
+    },
+    /// Load a saved session's cookies into the active tab
+    Load {
+        name: String,
+        /// Tab id (defaults to the active tab)
+        tab_id: Option<String>,
+    },
+    /// List saved local sessions
+    List,
+    /// Delete a saved local session
+    Delete {
+        name: String,
+        /// Delete without confirmation
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -637,6 +710,19 @@ async fn dispatch(cli: Cli) -> Result<()> {
             file,
             continue_on_error,
         } => run_pipeline(&cli, file, *continue_on_error).await,
+        Commands::Session { command } => match command {
+            SessionCommand::List | SessionCommand::Delete { .. } => {
+                run_session_local(&cli, command).await
+            }
+            _ => {
+                ensure_server(&cli, &client).await?;
+                run_client_command(&cli, &client).await
+            }
+        },
+        Commands::Cookie { .. } => {
+            ensure_server(&cli, &client).await?;
+            run_client_command(&cli, &client).await
+        }
         _ => {
             ensure_server(&cli, &client).await?;
             run_client_command(&cli, &client).await
@@ -1099,6 +1185,8 @@ async fn run_client_command(cli: &Cli, client: &Client) -> Result<()> {
             print_output(cli.format, &response)?;
             Ok(())
         }
+        Commands::Cookie { command } => run_cookie_command(cli, client, command).await,
+        Commands::Session { command } => run_session_command(cli, client, command).await,
         _ => unreachable!("handled in dispatch"),
     }
 }
@@ -1276,6 +1364,558 @@ async fn run_pipeline(cli: &Cli, file: &str, continue_on_error: bool) -> Result<
     Ok(())
 }
 
+// ---- cookies ------------------------------------------------------------
+
+async fn fetch_cookies(client: &Client, tab: &str) -> Result<Vec<Value>> {
+    let value = client
+        .get(&format!(
+            "/tabs/{}/cookies?userId={}",
+            enc(tab),
+            enc(&client.user)
+        ))
+        .await?;
+    value
+        .as_array()
+        .cloned()
+        .ok_or_else(|| anyhow!("server returned invalid cookie payload: expected an array"))
+}
+
+fn print_cookies(format: OutputFormat, cookies: &[Value]) -> Result<()> {
+    match format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(cookies)?),
+        OutputFormat::Text => {
+            println!("{} cookie(s)", cookies.len());
+            for cookie in cookies {
+                let domain = cookie.get("domain").and_then(Value::as_str).unwrap_or("");
+                let path = cookie.get("path").and_then(Value::as_str).unwrap_or("/");
+                let name = cookie.get("name").and_then(Value::as_str).unwrap_or("");
+                let value = cookie.get("value").and_then(Value::as_str).unwrap_or("");
+                println!("{domain}\t{path}\t{name}={value}");
+            }
+        }
+        OutputFormat::Plain => println!("{}", serde_json::to_string(cookies)?),
+    }
+    Ok(())
+}
+
+async fn run_cookie_command(cli: &Cli, client: &Client, command: &CookieCommand) -> Result<()> {
+    match command {
+        CookieCommand::Export {
+            tab_id,
+            path,
+            file_format,
+        } => {
+            let tab = client.resolve_tab(tab_id.as_deref())?;
+            let cookies = fetch_cookies(client, &tab).await?;
+            if let Some(path) = path {
+                let content = match file_format {
+                    CookieFileFormat::Json => {
+                        format!("{}\n", serde_json::to_string_pretty(&cookies)?)
+                    }
+                    CookieFileFormat::Netscape => to_netscape(&cookies),
+                };
+                atomic_write_private(Path::new(path), &content)?;
+                let out = json!({
+                    "ok": true,
+                    "path": path,
+                    "count": cookies.len(),
+                    "format": match file_format { CookieFileFormat::Json => "json", CookieFileFormat::Netscape => "netscape" },
+                });
+                if cli.format == OutputFormat::Plain {
+                    println!("{path}");
+                } else {
+                    print_output(cli.format, &out)?;
+                }
+            } else if *file_format == CookieFileFormat::Netscape {
+                print!("{}", to_netscape(&cookies));
+            } else {
+                print_cookies(cli.format, &cookies)?;
+            }
+            Ok(())
+        }
+        CookieCommand::Import { file, tab_id } => {
+            let tab = client.resolve_tab(tab_id.as_deref())?;
+            let raw = if file == "-" {
+                let mut buffer = String::new();
+                std::io::stdin().read_to_string(&mut buffer)?;
+                buffer
+            } else {
+                std::fs::read_to_string(file)
+                    .with_context(|| format!("cannot read cookie file {file}"))?
+            };
+            let cookies = parse_cookies_content(&raw)?;
+            let response = client
+                .post(
+                    &format!("/sessions/{}/cookies", enc(&client.user)),
+                    json!({"tabId": tab, "cookies": cookies}),
+                )
+                .await?;
+            let count = response
+                .get("count")
+                .and_then(Value::as_u64)
+                .unwrap_or(cookies.len() as u64);
+            let out = json!({"ok": true, "imported": count, "file": file, "tabId": tab});
+            if cli.format == OutputFormat::Plain {
+                println!("{count}");
+            } else {
+                print_output(cli.format, &out)?;
+            }
+            Ok(())
+        }
+        CookieCommand::List { tab_id } => {
+            let tab = client.resolve_tab(tab_id.as_deref())?;
+            let cookies = fetch_cookies(client, &tab).await?;
+            print_cookies(cli.format, &cookies)?;
+            Ok(())
+        }
+        CookieCommand::Clear { tab_id } => {
+            let tab = client.resolve_tab(tab_id.as_deref())?;
+            let response = client
+                .delete(&format!(
+                    "/tabs/{}/cookies?userId={}",
+                    enc(&tab),
+                    enc(&client.user)
+                ))
+                .await?;
+            print_output(cli.format, &response)?;
+            Ok(())
+        }
+    }
+}
+
+fn to_netscape(cookies: &[Value]) -> String {
+    let mut out = String::from("# Netscape HTTP Cookie File\n# Generated by mybrowser\n");
+    for cookie in cookies {
+        let domain = cookie.get("domain").and_then(Value::as_str).unwrap_or("");
+        if domain.is_empty() {
+            continue;
+        }
+        let name = cookie.get("name").and_then(Value::as_str).unwrap_or("");
+        let value = cookie.get("value").and_then(Value::as_str).unwrap_or("");
+        let path = cookie.get("path").and_then(Value::as_str).unwrap_or("/");
+        let secure = cookie
+            .get("secure")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let http_only = cookie
+            .get("httpOnly")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let expires = cookie
+            .get("expires")
+            .and_then(Value::as_f64)
+            .filter(|v| *v > 0.0)
+            .map(|v| v.floor() as i64)
+            .unwrap_or(0);
+        let include_sub = if domain.starts_with('.') {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+        let prefix = if http_only { "#HttpOnly_" } else { "" };
+        out.push_str(&format!(
+            "{prefix}{domain}\t{include_sub}\t{path}\t{}\t{expires}\t{name}\t{value}\n",
+            if secure { "TRUE" } else { "FALSE" }
+        ));
+    }
+    out
+}
+
+fn parse_cookies_content(text: &str) -> Result<Vec<Value>> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with('[') || trimmed.starts_with('{') {
+        let value: Value =
+            serde_json::from_str(trimmed).with_context(|| "cookie file is not valid JSON")?;
+        let cookies = match value {
+            Value::Array(array) => array,
+            Value::Object(mut object) => object
+                .remove("cookies")
+                .and_then(|v| v.as_array().cloned())
+                .ok_or_else(|| {
+                    anyhow!("JSON cookie file must be an array or an object with a cookies array")
+                })?,
+            _ => bail!("JSON cookie file must be an array of cookie objects"),
+        };
+        Ok(cookies)
+    } else {
+        Ok(parse_netscape_cookies(text))
+    }
+}
+
+fn parse_netscape_cookies(text: &str) -> Vec<Value> {
+    let mut cookies = Vec::new();
+    for raw_line in text.trim_start_matches('\u{feff}').lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (http_only, working) = if let Some(rest) = line.strip_prefix("#HttpOnly_") {
+            (true, rest)
+        } else if line.starts_with('#') {
+            continue;
+        } else {
+            (false, line)
+        };
+        let parts: Vec<&str> = working.split('\t').collect();
+        if parts.len() < 7 {
+            continue;
+        }
+        let domain = parts[0];
+        let path = parts[2];
+        let secure = parts[3].eq_ignore_ascii_case("TRUE");
+        let expires_raw = parts[4].parse::<f64>().unwrap_or(0.0);
+        let name = parts[5];
+        if domain.is_empty() || name.is_empty() {
+            continue;
+        }
+        let value = parts[6..].join("\t");
+        cookies.push(json!({
+            "name": name,
+            "value": value,
+            "domain": domain,
+            "path": path,
+            "secure": secure,
+            "httpOnly": http_only,
+            "expires": if expires_raw > 0.0 { expires_raw } else { -1.0 },
+        }));
+    }
+    cookies
+}
+
+// ---- session files ------------------------------------------------------
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    session_name: String,
+    #[serde(default)]
+    user_id: String,
+    #[serde(default)]
+    tab_id: String,
+    #[serde(default)]
+    saved_at: String,
+    #[serde(default)]
+    cookies: Vec<Value>,
+    #[serde(default)]
+    local_storage: Option<Value>,
+    #[serde(default)]
+    session_storage: Option<Value>,
+}
+
+fn validate_session_name(name: &str) -> Result<String> {
+    let value = name.trim();
+    if value.is_empty() {
+        bail!("Session name is required.");
+    }
+    if !value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        bail!("Invalid session name. Use only letters, numbers, dot, underscore, and dash.");
+    }
+    Ok(value.to_string())
+}
+
+fn session_file_path(name: &str) -> PathBuf {
+    paths::sessions_dir().join(format!("{name}.json"))
+}
+
+fn read_session_file(name: &str) -> Result<SessionFile> {
+    let path = session_file_path(name);
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
+            "Session \"{name}\" not found. Use \"mybrowser session list\" to see available sessions."
+        ),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot read session file {}", path.display()))
+        }
+    };
+    let raw: Value = serde_json::from_str(&content).with_context(|| {
+        format!(
+            "Corrupt session file \"{name}\". Delete {} to reset.",
+            path.display()
+        )
+    })?;
+    match raw {
+        Value::Array(cookies) => Ok(SessionFile {
+            version: 1,
+            session_name: name.to_string(),
+            cookies,
+            ..Default::default()
+        }),
+        Value::Object(_) => {
+            let file: SessionFile = serde_json::from_value(raw).with_context(|| {
+                format!(
+                    "Invalid session file \"{name}\": expected a JSON object or array. Delete {} to reset.",
+                    path.display()
+                )
+            })?;
+            if file.version > 1 {
+                bail!(
+                    "Session file \"{name}\" uses version {}, but this build only supports up to version 1. Delete {} to reset.",
+                    file.version,
+                    path.display()
+                );
+            }
+            Ok(file)
+        }
+        _ => bail!(
+            "Invalid session file \"{name}\": expected a JSON object or array. Delete {} to reset.",
+            path.display()
+        ),
+    }
+}
+
+fn write_session_file(name: &str, payload: &SessionFile) -> Result<PathBuf> {
+    let path = session_file_path(name);
+    let content = format!("{}\n", serde_json::to_string_pretty(payload)?);
+    atomic_write_private(&path, &content)?;
+    Ok(path)
+}
+
+fn list_sessions() -> Result<Vec<Value>> {
+    let dir = paths::sessions_dir();
+    let mut sessions: Vec<(String, u64, u64)> = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", dir.display())),
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(name) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        sessions.push((name.to_string(), metadata.len(), modified));
+    }
+    sessions.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    Ok(sessions
+        .into_iter()
+        .map(|(name, size, modified)| {
+            json!({
+                "name": name,
+                "size": size,
+                "modified": iso8601_utc(UNIX_EPOCH + Duration::from_secs(modified)),
+            })
+        })
+        .collect())
+}
+
+async fn run_session_command(cli: &Cli, client: &Client, command: &SessionCommand) -> Result<()> {
+    match command {
+        SessionCommand::Save { name, tab_id } => {
+            let name = validate_session_name(name)?;
+            let tab = client.resolve_tab(tab_id.as_deref())?;
+            let cookies = fetch_cookies(client, &tab).await?;
+            let saved_at = iso8601_now();
+            let payload = SessionFile {
+                version: 1,
+                session_name: name.clone(),
+                user_id: client.user.clone(),
+                tab_id: tab.clone(),
+                saved_at: saved_at.clone(),
+                cookies: cookies.clone(),
+                local_storage: None,
+                session_storage: None,
+            };
+            let path = write_session_file(&name, &payload)?;
+            let out = json!({
+                "ok": true,
+                "session": name,
+                "path": path.display().to_string(),
+                "tabId": tab,
+                "cookies": cookies.len(),
+                "savedAt": saved_at,
+            });
+            if cli.format == OutputFormat::Plain {
+                println!("{}", path.display());
+            } else {
+                print_output(cli.format, &out)?;
+            }
+            Ok(())
+        }
+        SessionCommand::Load { name, tab_id } => {
+            let name = validate_session_name(name)?;
+            let tab = client.resolve_tab(tab_id.as_deref())?;
+            let payload = read_session_file(&name)?;
+            let response = client
+                .post(
+                    &format!("/sessions/{}/cookies", enc(&client.user)),
+                    json!({"tabId": tab, "cookies": payload.cookies}),
+                )
+                .await?;
+            let count = response
+                .get("count")
+                .and_then(Value::as_u64)
+                .unwrap_or(payload.cookies.len() as u64);
+            let out = json!({
+                "ok": true,
+                "session": name,
+                "tabId": tab,
+                "loadedFrom": "local",
+                "cookies": count,
+            });
+            if cli.format == OutputFormat::Plain {
+                println!("{count}");
+            } else {
+                print_output(cli.format, &out)?;
+            }
+            Ok(())
+        }
+        _ => run_session_local(cli, command).await,
+    }
+}
+
+async fn run_session_local(cli: &Cli, command: &SessionCommand) -> Result<()> {
+    match command {
+        SessionCommand::List => {
+            let sessions = list_sessions()?;
+            match cli.format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&sessions)?),
+                OutputFormat::Text => {
+                    for session in &sessions {
+                        println!(
+                            "{}\t{}\t{}",
+                            session.get("name").and_then(Value::as_str).unwrap_or(""),
+                            session.get("size").and_then(Value::as_u64).unwrap_or(0),
+                            session
+                                .get("modified")
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
+                        );
+                    }
+                }
+                OutputFormat::Plain => {
+                    for session in &sessions {
+                        println!(
+                            "{}",
+                            session.get("name").and_then(Value::as_str).unwrap_or("")
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        SessionCommand::Delete { name, force } => {
+            let name = validate_session_name(name)?;
+            let path = session_file_path(&name);
+            if !path.is_file() {
+                print_output(
+                    cli.format,
+                    &json!({
+                        "ok": false,
+                        "notFound": true,
+                        "session": name,
+                        "message": format!("Session \"{name}\" not found"),
+                    }),
+                )?;
+                return Ok(());
+            }
+            if !force {
+                if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+                    print_output(
+                        cli.format,
+                        &json!({"ok": false, "canceled": true, "session": name}),
+                    )?;
+                    return Ok(());
+                }
+                print!("Delete session \"{name}\"? [y/N] ");
+                {
+                    use std::io::Write as _;
+                    std::io::stdout().flush()?;
+                }
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    print_output(
+                        cli.format,
+                        &json!({"ok": false, "canceled": true, "session": name}),
+                    )?;
+                    return Ok(());
+                }
+            }
+            std::fs::remove_file(&path)
+                .with_context(|| format!("cannot delete {}", path.display()))?;
+            print_output(cli.format, &json!({"ok": true, "deleted": name}))?;
+            Ok(())
+        }
+        _ => bail!("this session command requires a running server"),
+    }
+}
+
+fn atomic_write_private(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("mybrowser-file");
+    let temp = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
+    std::fs::write(&temp, content).with_context(|| format!("cannot write {}", temp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&temp, path)
+        .with_context(|| format!("cannot move {} into place", path.display()))?;
+    Ok(())
+}
+
+fn iso8601_now() -> String {
+    iso8601_utc(SystemTime::now())
+}
+
+fn iso8601_utc(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        sod / 3600,
+        (sod % 3600) / 60,
+        sod % 60
+    )
+}
+
+/// Converts days since 1970-01-01 to (year, month, day) (Howard Hinnant).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    (year, month as u32, day as u32)
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -1316,5 +1956,62 @@ mod tests {
     fn script_line_splits_quotes() {
         let tokens = split_script_line("type e3 \"hello world\" # notatoken");
         assert_eq!(tokens, vec!["type", "e3", "hello world", "#", "notatoken"]);
+    }
+
+    #[test]
+    fn netscape_roundtrip() {
+        let cookies = vec![json!({
+            "name": "sid", "value": "abc", "domain": ".example.com", "path": "/",
+            "secure": true, "httpOnly": true, "expires": 1900000000.0,
+        })];
+        let text = to_netscape(&cookies);
+        assert!(text.contains("#HttpOnly_.example.com\tTRUE\t/\tTRUE\t1900000000\tsid\tabc"));
+        let parsed = parse_cookies_content(&text).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["name"], "sid");
+        assert_eq!(parsed[0]["domain"], ".example.com");
+        assert_eq!(parsed[0]["secure"], true);
+        assert_eq!(parsed[0]["httpOnly"], true);
+        assert_eq!(parsed[0]["expires"], 1900000000.0);
+    }
+
+    #[test]
+    fn json_cookie_file_accepts_array_or_object() {
+        let array =
+            parse_cookies_content(r#"[{"name":"a","value":"1","domain":"example.com"}]"#).unwrap();
+        assert_eq!(array.len(), 1);
+        let object = parse_cookies_content(
+            r#"{"cookies":[{"name":"b","value":"2","domain":"example.com"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(object[0]["name"], "b");
+        assert!(parse_cookies_content("not a cookie file")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn netscape_session_cookie_expiry_is_minus_one() {
+        let parsed = parse_netscape_cookies(".example.com\tTRUE\t/\tFALSE\t0\tfoo\tbar");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["expires"], -1.0);
+        assert_eq!(parsed[0]["secure"], false);
+    }
+
+    #[test]
+    fn session_name_validation_rejects_traversal() {
+        assert!(validate_session_name("gmail-1.0_ok").is_ok());
+        assert!(validate_session_name("../etc/passwd").is_err());
+        assert!(validate_session_name("a/b").is_err());
+        assert!(validate_session_name("   ").is_err());
+    }
+
+    #[test]
+    fn iso8601_formats_utc() {
+        assert_eq!(iso8601_utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            iso8601_utc(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+            "2023-11-14T22:13:20Z"
+        );
     }
 }
