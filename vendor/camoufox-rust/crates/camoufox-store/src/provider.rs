@@ -129,9 +129,7 @@ pub fn default_store_dir() -> PathBuf {
 
 /// Default SQLite database: `~/.mybrowser/personas.sqlite`.
 pub fn default_sqlite_path() -> PathBuf {
-    home_dir()
-        .join(".mybrowser")
-        .join("personas.sqlite")
+    home_dir().join(".mybrowser").join("personas.sqlite")
 }
 
 fn expand_tilde(path: &str) -> String {

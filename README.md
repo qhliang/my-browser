@@ -175,6 +175,16 @@ vendor/camoufox-rust/     # 分叉自 Pedrvisk/camoufox-rust（MPL-2.0），改�
 tests / examples          # P0 引擎安装/启动验证
 ```
 
+## CI 与发布
+
+- `.github/workflows/ci.yml`：push / PR / 手动触发，运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、项目 crate 单元测试。
+- `.github/workflows/release.yml`：push tag `v*` 或手动触发（填写 tag），先调用 CI 通过 fmt/clippy/test，再在 `ubuntu-22.04` 上交叉目标 `x86_64-unknown-linux-gnu` 构建 release，生成：
+  - `mybrowser-<version>-linux-x86_64.tar.gz`（含 `mybrowser` 二进制、README、LICENSE）
+  - `mybrowser-<version>-linux-x86_64.tar.gz.sha256`
+  - GitHub Release（标题 `mybrowser <version>`）
+- 发版：修改 `Cargo.toml` 版本号并提交后 `git tag v0.1.0 && git push origin v0.1.0`；或在 Actions 页面手动触发 Release 并填写 tag。
+- 发布包不包含 Camoucat 引擎（约 1.3GB）；首次运行 `./mybrowser install` 自动下载并改名为 `mybrowser`，或设置 `MYBROWSER_ENGINE_ZIP` 离线安装。Linux 预编译要求 glibc 2.35+。
+
 ## 当前进度与验证
 
 - [x] P0：引擎下载/离线安装、改名、原生 Juggler 启动验证

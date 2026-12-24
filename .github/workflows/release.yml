@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Runs fmt / clippy / tests before anything is published.
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release-linux-x86_64:
+    name: Build & publish Linux x86_64
+    needs: test
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "release tag is empty" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build release binary (Linux x86_64)
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target x86_64-unknown-linux-gnu -p mybrowser-cli
+          ./target/x86_64-unknown-linux-gnu/release/mybrowser --version
+
+      - name: Package tarball + sha256
+        id: package
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          PKG="mybrowser-${VERSION}-linux-x86_64"
+          mkdir -p "dist/${PKG}"
+          cp target/x86_64-unknown-linux-gnu/release/mybrowser "dist/${PKG}/mybrowser"
+          cp README.md LICENSE "dist/${PKG}/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+          echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
+          ls -lh dist
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.pkg }}
+          path: |
+            dist/${{ steps.package.outputs.pkg }}.tar.gz
+            dist/${{ steps.package.outputs.pkg }}.tar.gz.sha256
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          PKG="${{ steps.package.outputs.pkg }}"
+          NOTES="Linux x86_64 预编译二进制（glibc 2.35+，在 ubuntu-22.04 上构建）。
+
+          - 解压后运行 \`./mybrowser --version\` 验证。
+          - 首次使用运行 \`./mybrowser install\` 下载并改名 Camoucat 引擎（约 1.3GB，需要网络）；也可设置 \`MYBROWSER_ENGINE_ZIP\` 离线安装。
+          - 校验：\`sha256sum -c ${PKG}.tar.gz.sha256\`。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/${PKG}.tar.gz" "dist/${PKG}.tar.gz.sha256" --clobber
+          elif gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            # Tag already exists (tag push or an existing tag on dispatch).
+            gh release create "$TAG" \
+              "dist/${PKG}.tar.gz" "dist/${PKG}.tar.gz.sha256" \
+              --title "mybrowser ${VERSION}" \
+              --notes "$NOTES" \
+              --generate-notes
+          else
+            # Manual dispatch with a new tag: create the tag at this commit.
+            gh release create "$TAG" \
+              "dist/${PKG}.tar.gz" "dist/${PKG}.tar.gz.sha256" \
+              --title "mybrowser ${VERSION}" \
+              --notes "$NOTES" \
+              --generate-notes \
+              --target "$GITHUB_SHA"
+          fi
