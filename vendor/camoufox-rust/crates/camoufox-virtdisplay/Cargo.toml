@@ -1,0 +1,26 @@
+[package]
+name = "camoufox-virtdisplay"
+description = "Xvfb virtual display management for running Camoufox headful on headless Linux servers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+homepage.workspace = true
+documentation = "https://docs.rs/camoufox-virtdisplay"
+keywords = ["camoufox", "xvfb", "virtual-display", "headless", "x11"]
+categories = ["os::linux-apis"]
+
+[dependencies]
+camoufox-core.workspace = true
+tokio.workspace = true
+nix.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { workspace = true, features = ["io-util", "process", "time", "macros", "rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true

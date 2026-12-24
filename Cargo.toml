@@ -1,0 +1,86 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mybrowser-core",
+    "crates/mybrowser-server",
+    "crates/mybrowser-cli",
+    # Vendored fork of https://github.com/Pedrvisk/camoufox-rust (MPL-2.0),
+    # rebranded for the mybrowser engine installer/launcher.
+    "vendor/camoufox-rust/crates/camoufox-core",
+    "vendor/camoufox-rust/crates/camoufox-pkgman",
+    "vendor/camoufox-rust/crates/camoufox-geoip",
+    "vendor/camoufox-rust/crates/camoufox-webgl",
+    "vendor/camoufox-rust/crates/camoufox-virtdisplay",
+    "vendor/camoufox-rust/crates/camoufox-store",
+    "vendor/camoufox-rust/crates/camoufox",
+    "vendor/camoufox-rust/crates/camoufox-juggler",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MPL-2.0"
+authors = ["mybrowser"]
+homepage = "https://github.com/redf0x1/camofox-browser"
+repository = "https://github.com/redf0x1/camofox-browser"
+documentation = "https://github.com/redf0x1/camofox-browser"
+readme = "README.md"
+keywords = ["browser", "automation"]
+categories = ["web-programming"]
+
+[workspace.dependencies]
+camoufox-core = { path = "vendor/camoufox-rust/crates/camoufox-core" }
+camoufox-pkgman = { path = "vendor/camoufox-rust/crates/camoufox-pkgman" }
+camoufox-geoip = { path = "vendor/camoufox-rust/crates/camoufox-geoip" }
+camoufox-webgl = { path = "vendor/camoufox-rust/crates/camoufox-webgl" }
+camoufox-virtdisplay = { path = "vendor/camoufox-rust/crates/camoufox-virtdisplay" }
+camoufox-store = { path = "vendor/camoufox-rust/crates/camoufox-store" }
+camoufox-juggler = { path = "vendor/camoufox-rust/crates/camoufox-juggler" }
+camoufox = { path = "vendor/camoufox-rust/crates/camoufox" }
+
+mybrowser-core = { path = "crates/mybrowser-core" }
+mybrowser-server = { path = "crates/mybrowser-server" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "fs", "sync", "io-util", "net", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "socks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+regex = "1"
+rand = "0.8"
+quick-xml = "0.42"
+indicatif = "0.18"
+zip = "9"
+clap = { version = "4", features = ["derive", "env"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+maxminddb = "0.34"
+veilus-fingerprint = "0.1"
+dirs = "5"
+walkdir = "2"
+tempfile = "3"
+tracing = { version = "0.1", features = ["log"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "tracing-log"] }
+futures-util = "0.3"
+nix = { version = "0.29", features = ["fs", "signal", "process"] }
+async-trait = "0.1"
+url = "2"
+percent-encoding = "2"
+jiff = { version = "1.1", features = ["serde", "tzdb-bundle-always"] }
+
+axum = { version = "0.8", features = ["macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "limit", "cors"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+parking_lot = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+http = "1"
+bytes = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

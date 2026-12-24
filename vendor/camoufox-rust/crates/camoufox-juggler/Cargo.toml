@@ -1,0 +1,48 @@
+[package]
+name = "camoufox-juggler"
+description = "Async Rust client for Firefox's Juggler protocol: pipe transport, typed commands and events, pages, frames, locators, page pools and Cloudflare challenge handling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+homepage.workspace = true
+documentation = "https://docs.rs/camoufox-juggler"
+keywords = ["camoufox", "juggler", "firefox", "automation", "headless"]
+categories = ["web-programming", "asynchronous", "development-tools::testing"]
+
+[dependencies]
+camoufox-core.workspace = true
+camoufox.workspace = true
+camoufox-store.workspace = true
+camoufox-virtdisplay.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+futures-util.workspace = true
+rand.workspace = true
+base64 = "0.22"
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+camoufox-pkgman.workspace = true
+
+[lib]
+name = "camoufox_juggler"

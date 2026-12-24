@@ -1,0 +1,26 @@
+[package]
+name = "camoufox-core"
+description = "Core domain types for camoufox-rust: fingerprint generation (BrowserForge), OS and screen mappings, locale/CLDR data, config and errors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+homepage.workspace = true
+documentation = "https://docs.rs/camoufox-core"
+keywords = ["camoufox", "fingerprint", "browserforge", "locale", "antidetect"]
+categories = ["web-programming"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rand.workspace = true
+quick-xml.workspace = true
+veilus-fingerprint.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

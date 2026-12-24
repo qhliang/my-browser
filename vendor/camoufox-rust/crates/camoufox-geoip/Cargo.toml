@@ -1,0 +1,26 @@
+[package]
+name = "camoufox-geoip"
+description = "GeoIP for camoufox-rust: resolve the public (proxy) IP and derive matching timezone, locale and geolocation from MaxMind databases"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+homepage.workspace = true
+documentation = "https://docs.rs/camoufox-geoip"
+keywords = ["camoufox", "geoip", "maxmind", "geolocation", "timezone"]
+categories = ["web-programming", "network-programming"]
+
+[dependencies]
+camoufox-core.workspace = true
+camoufox-pkgman.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+maxminddb.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
