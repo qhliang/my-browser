@@ -17,8 +17,14 @@ concurrency:
 
 jobs:
   fmt-test:
-    name: fmt / clippy / test
-    runs-on: ubuntu-22.04
+    name: fmt / clippy / test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-22.04
+          - macos-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -48,3 +54,8 @@ jobs:
             -p mybrowser-server \
             -p mybrowser-cli \
             -p camoufox-pkgman
+
+      - name: Build CLI binary (smoke)
+        run: |
+          cargo build --locked -p mybrowser-cli
+          ./target/debug/mybrowser --version
