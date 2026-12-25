@@ -336,6 +336,8 @@ vendor/camoufox-rust/     # 分叉自 Pedrvisk/camoufox-rust（MPL-2.0），改�
 
 **已知限制（P2）**：Camoucat 159 字体分组（`fonts/groups.json`）与启动 prefs（`CAMOU_PREFS_*`）尚未完全对齐旧 Rust 驱动的字体/fingerprint 风格；Linux 目前依赖系统 fontconfig 回退，反检测字体一致性仍待补齐。会话文件暂只保存 cookie（不保存 localStorage/sessionStorage）。
 
+> Linux 字体说明：引擎启动时会设置 `FONTCONFIG_PATH=<install_dir>/fontconfig/<target_os>`（目录名为 `windows` / `macos` / `linux`，不是 `win` / `mac` / `lin`），其 `fonts.conf` 使用 `<dir prefix="cwd">fonts</dir>`。因此浏览器进程的 cwd 必须是引擎安装目录（包含 `fonts/`），否则中文字符会显示为方块；launcher 已在启动时自动设置该工作目录并修正 fontconfig 目录名。
+
 ## License 与致谢
 
 - 本项目基于 [MPL-2.0](LICENSE) 许可

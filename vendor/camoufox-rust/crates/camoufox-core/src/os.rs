@@ -26,6 +26,19 @@ impl OsName {
             Self::Lin => "lin",
         }
     }
+
+    /// Directory name of the bundled fontconfig tree
+    /// (`<install_dir>/fontconfig/<name>/fonts.conf`).
+    ///
+    /// The engine archive uses full platform names here, unlike the compact
+    /// asset names from [`Self::as_str`].
+    pub fn fontconfig_dir_name(self) -> &'static str {
+        match self {
+            Self::Win => "windows",
+            Self::Mac => "macos",
+            Self::Lin => "linux",
+        }
+    }
 }
 
 impl std::fmt::Display for OsName {

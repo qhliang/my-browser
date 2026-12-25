@@ -93,5 +93,6 @@ MYBROWSER_ENGINE_ZIP=/path/to/camoucat-...zip ./target/debug/mybrowser install
 ## 已知限制（改动时注意）
 
 - Camoucat 159 字体分组（`fonts/groups.json`）与启动 prefs（`CAMOU_PREFS_*`）尚未与旧 Rust 驱动的字体/fingerprint 逻辑完全对齐；Linux 依赖系统 fontconfig 回退。
+- Linux 下 `FONTCONFIG_PATH=<install_dir>/fontconfig/<target_os>` 的 `fonts.conf` 用 `<dir prefix="cwd">fonts</dir>`；启动浏览器必须把 cwd 设为引擎安装目录（`PreparedLaunch::working_dir()`），并且 fontconfig 子目录名要用 `windows/macos/linux`（`OsName::fontconfig_dir_name()`，不是 `win/mac/lin`），否则找不到 `fonts/`、中文显示为方块。
 - 会话文件目前只保存 cookie，不保存 localStorage / sessionStorage。
 - `MYBROWSER_HEADLESS=false`（或 `--headed`）在 Linux 上需要可用 X display：默认从 `/etc/cm-tigervnc/{display,port}` 或继承的 `$DISPLAY` 自动发现，也可用 `--display :N` / `--vnc-port 5900+N` 显式指定，并用 `MYBROWSER_XAUTHORITY` 提供需要的 X11 cookie；无 X11 时可用 `--virtual` 走 Xvfb，或保持默认 headless。

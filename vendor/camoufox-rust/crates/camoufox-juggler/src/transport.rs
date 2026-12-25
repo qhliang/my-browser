@@ -129,6 +129,9 @@ async fn spawn_unix(
         // Dropping the handle (failed launch, forgotten close) kills the
         // browser instead of orphaning it.
         .kill_on_drop(true);
+    if let Some(dir) = prepared.working_dir() {
+        command.current_dir(dir);
+    }
     apply_common_env(&mut command, prepared);
 
     // In the forked child: move the pipe ends onto FDs 3 and 4. dup2 clears

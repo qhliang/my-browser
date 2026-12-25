@@ -227,6 +227,9 @@ pub async fn launch(options: &LaunchOptions) -> Result<LaunchedBrowser> {
         .stderr(Stdio::null())
         // Never leave an orphaned browser behind when the handle is dropped.
         .kill_on_drop(true);
+    if let Some(dir) = prepared.working_dir() {
+        command.current_dir(dir);
+    }
     for (key, value) in &prepared.env {
         command.env(key, value);
     }

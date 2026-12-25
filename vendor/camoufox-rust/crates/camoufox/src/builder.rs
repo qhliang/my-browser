@@ -1,7 +1,7 @@
 //! `LaunchOptions` resolution into a [`PreparedLaunch`].
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use camoufox_core::config::{
     get_env_vars, merge_into, set_into, spoofs_window_dimensions, validate_config,
@@ -160,6 +160,24 @@ pub struct PreparedLaunch {
     pub spoofs_window_dimensions: bool,
     /// The resolved config map (debug/introspection aid).
     pub config: ConfigMap,
+}
+
+impl PreparedLaunch {
+    /// Working directory required by the bundled fontconfig config.
+    ///
+    /// `FONTCONFIG_PATH` points at `<install_dir>/fontconfig/<target_os>` on
+    /// Linux, whose `fonts.conf` uses `<dir prefix="cwd">fonts</dir>`.
+    /// Fontconfig resolves that relative to the browser process cwd, so the
+    /// launcher must run from the engine install directory (the one holding
+    /// the bundled `fonts/` tree); otherwise no fonts are loaded and pages
+    /// render as tofu blocks.
+    pub fn working_dir(&self) -> Option<&Path> {
+        let dir = self.executable_path.parent()?;
+        if dir.as_os_str().is_empty() || !dir.join("fonts").is_dir() {
+            return None;
+        }
+        Some(dir)
+    }
 }
 
 impl LaunchOptions {
@@ -735,5 +753,23 @@ mod tests {
         assert!(LaunchOptions::builder().proxy(bad.clone()).build().is_err());
         let unchecked = LaunchOptions::builder().proxy(bad).build_unchecked();
         assert_eq!(unchecked.proxy.unwrap().server, "ftp://h:1");
+    }
+
+    #[test]
+    fn prepared_launch_working_dir_requires_bundled_fonts() {
+        let root = tempfile::tempdir().unwrap();
+        let prepared = PreparedLaunch {
+            executable_path: root.path().join("mybrowser"),
+            env: Default::default(),
+            firefox_user_prefs: Default::default(),
+            args: Vec::new(),
+            proxy: None,
+            proxy_bypass: None,
+            spoofs_window_dimensions: false,
+            config: Default::default(),
+        };
+        assert!(prepared.working_dir().is_none());
+        std::fs::create_dir(root.path().join("fonts")).unwrap();
+        assert_eq!(prepared.working_dir(), Some(root.path()));
     }
 }

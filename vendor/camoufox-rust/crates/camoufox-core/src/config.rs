@@ -241,7 +241,7 @@ pub fn get_env_vars(
             env.insert(
                 "FONTCONFIG_PATH".to_string(),
                 root.join("fontconfig")
-                    .join(target_os.as_str())
+                    .join(target_os.fontconfig_dir_name())
                     .to_string_lossy()
                     .into_owned(),
             );
@@ -344,7 +344,7 @@ mod tests {
         if crate::os::host_os() == OsName::Lin {
             assert_eq!(
                 env.get("FONTCONFIG_PATH").unwrap(),
-                "/install/fontconfig/win"
+                "/install/fontconfig/windows"
             );
         } else {
             assert!(!env.contains_key("FONTCONFIG_PATH"));
@@ -353,7 +353,16 @@ mod tests {
         if crate::os::host_os() == OsName::Lin {
             assert_eq!(
                 env.get("FONTCONFIG_PATH").unwrap(),
-                "/install/fontconfig/lin"
+                "/install/fontconfig/linux"
+            );
+        } else {
+            assert!(!env.contains_key("FONTCONFIG_PATH"));
+        }
+        let env = get_env_vars(&config, OsName::Mac, Some(Path::new("/install"))).unwrap();
+        if crate::os::host_os() == OsName::Lin {
+            assert_eq!(
+                env.get("FONTCONFIG_PATH").unwrap(),
+                "/install/fontconfig/macos"
             );
         } else {
             assert!(!env.contains_key("FONTCONFIG_PATH"));
