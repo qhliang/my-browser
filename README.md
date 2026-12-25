@@ -24,7 +24,7 @@
 从 [Releases](https://github.com/qhliang/my-browser/releases) 下载：
 
 ```bash
-TAG=v0.1.1   # 替换为实际 release tag
+TAG=v0.1.2   # 替换为实际 release tag
 curl -LO "https://github.com/qhliang/my-browser/releases/download/${TAG}/mybrowser-${TAG#v}-linux-x86_64.tar.gz"
 curl -LO "https://github.com/qhliang/my-browser/releases/download/${TAG}/mybrowser-${TAG#v}-linux-x86_64.tar.gz.sha256"
 sha256sum -c "mybrowser-${TAG#v}-linux-x86_64.tar.gz.sha256"
@@ -320,7 +320,7 @@ vendor/camoufox-rust/     # 分叉自 Pedrvisk/camoufox-rust（MPL-2.0），改�
   - `mybrowser-<version>-linux-x86_64.tar.gz`（含 `mybrowser` 二进制、README、LICENSE）
   - `mybrowser-<version>-linux-x86_64.tar.gz.sha256`
   - GitHub Release（标题 `mybrowser <version>`）
-- 发版：修改 `Cargo.toml` 版本号并提交后 `git tag v0.1.1 && git push origin v0.1.1`；或在 Actions 页面手动触发 Release 并填写 tag
+- 发版：修改 `Cargo.toml` 版本号并提交后 `git tag v0.1.2 && git push origin v0.1.2`；或在 Actions 页面手动触发 Release 并填写 tag
 - 发布包不包含 Camoucat 引擎（约 1.3GB）；首次运行 `./mybrowser install` 自动下载并改名，或设置 `MYBROWSER_ENGINE_ZIP` 离线安装
 
 ## 当前进度与验证
