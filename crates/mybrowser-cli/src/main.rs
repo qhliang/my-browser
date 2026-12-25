@@ -7,10 +7,13 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 
-use mybrowser_core::config::Config;
+use mybrowser_core::config::{
+    discover_tigervnc_display, display_from_vnc_port, env_str, normalize_display, parse_headless,
+    Config, Headless,
+};
 use mybrowser_core::paths;
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -224,6 +227,8 @@ enum Commands {
     Install,
     /// Manage the server process
     Server {
+        #[command(flatten)]
+        display: ServerDisplayArgs,
         #[command(subcommand)]
         command: Option<ServerCommand>,
     },
@@ -232,12 +237,148 @@ enum Commands {
     Serve,
 }
 
+#[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
+struct ServerDisplayArgs {
+    /// Run headful on an X display instead of the default headless mode
+    #[arg(long)]
+    headed: bool,
+    /// Force headless mode (default)
+    #[arg(long)]
+    headless: bool,
+    /// Use the existing Xvfb virtual display mode (no visible VNC)
+    #[arg(long = "virtual")]
+    virtual_display: bool,
+    /// X display in headed mode: :N, N, or `default` (= :0)
+    #[arg(long)]
+    display: Option<String>,
+    /// VNC port used to derive the X display (5900 + N, e.g. 5901 => :1)
+    #[arg(long = "vnc-port")]
+    vnc_port: Option<u16>,
+}
+
+impl ServerDisplayArgs {
+    /// Combines flags placed on `server` with flags placed on `server start`.
+    fn merge(parent: &Self, child: &Self) -> Self {
+        Self {
+            headed: parent.headed || child.headed,
+            headless: parent.headless || child.headless,
+            virtual_display: parent.virtual_display || child.virtual_display,
+            display: child.display.clone().or_else(|| parent.display.clone()),
+            vnc_port: child.vnc_port.or(parent.vnc_port),
+        }
+    }
+
+    fn resolve(&self) -> Result<ServerDisplayResolution> {
+        resolve_server_display_with(
+            self,
+            env_str("MYBROWSER_HEADLESS").as_deref(),
+            env_str("MYBROWSER_DISPLAY").as_deref(),
+            env_str("MYBROWSER_VNC_PORT").as_deref(),
+            cfg!(target_os = "linux"),
+            || {
+                if cfg!(target_os = "linux") {
+                    discover_tigervnc_display()
+                } else {
+                    None
+                }
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServerDisplayResolution {
+    headless: Headless,
+    display: Option<String>,
+}
+
+fn resolve_server_display_with<F>(
+    args: &ServerDisplayArgs,
+    env_headless: Option<&str>,
+    env_display: Option<&str>,
+    env_vnc_port: Option<&str>,
+    require_display: bool,
+    discover: F,
+) -> Result<ServerDisplayResolution>
+where
+    F: FnOnce() -> Option<String>,
+{
+    let flag_count =
+        usize::from(args.headed) + usize::from(args.headless) + usize::from(args.virtual_display);
+    if flag_count > 1 {
+        bail!("--headless, --headed and --virtual cannot be combined");
+    }
+    let headless = if args.headed {
+        Headless::Off
+    } else if args.virtual_display {
+        Headless::Virtual
+    } else if args.headless {
+        Headless::On
+    } else {
+        parse_headless(env_headless.unwrap_or("true"))
+    };
+
+    let cli_display = if let Some(raw) = args.display.as_deref() {
+        Some(normalize_display(raw).map_err(|e| anyhow!(e))?)
+    } else if let Some(port) = args.vnc_port {
+        Some(display_from_vnc_port(port).map_err(|e| anyhow!(e))?)
+    } else {
+        None
+    };
+    if cli_display.is_some() && headless != Headless::Off {
+        bail!(
+            "--display/--vnc-port requires headed mode (use --headed or MYBROWSER_HEADLESS=false)"
+        );
+    }
+    if headless != Headless::Off {
+        return Ok(ServerDisplayResolution {
+            headless,
+            display: None,
+        });
+    }
+
+    let display = if let Some(display) = cli_display {
+        Some(display)
+    } else if let Some(raw) = env_display {
+        Some(normalize_display(raw).map_err(|e| anyhow!(e))?)
+    } else if let Some(raw) = env_vnc_port {
+        let port: u16 = raw
+            .parse()
+            .map_err(|_| anyhow!("invalid MYBROWSER_VNC_PORT: {raw}"))?;
+        Some(display_from_vnc_port(port).map_err(|e| anyhow!(e))?)
+    } else {
+        discover()
+    };
+    if require_display && display.is_none() {
+        bail!(
+            "headed mode requires an X display: pass --display/--vnc-port, start TigerVNC (/etc/cm-tigervnc/display), or set DISPLAY"
+        );
+    }
+    Ok(ServerDisplayResolution { headless, display })
+}
+
+/// Sets the canonical display environment for the foreground/background server
+/// and validates the resulting configuration (including X display availability).
+fn configure_server_display(args: &ServerDisplayArgs) -> Result<()> {
+    let resolved = args.resolve()?;
+    std::env::set_var("MYBROWSER_HEADLESS", resolved.headless.as_env_value());
+    match &resolved.display {
+        Some(display) => std::env::set_var("MYBROWSER_DISPLAY", display),
+        None => std::env::remove_var("MYBROWSER_DISPLAY"),
+    }
+    std::env::remove_var("MYBROWSER_VNC_PORT");
+    let _ = Config::from_env().map_err(|e| anyhow!(e))?;
+    Ok(())
+}
+
 #[derive(Subcommand, Debug)]
 enum ServerCommand {
     /// Start the server (foreground unless --background)
     Start {
         #[arg(long)]
         background: bool,
+        #[command(flatten)]
+        display: ServerDisplayArgs,
     },
     /// Stop the background server
     Stop,
@@ -623,14 +764,29 @@ async fn dispatch(cli: Cli) -> Result<()> {
     let client = Client::new(&cli);
 
     match &cli.command {
-        Commands::Server { command } => match command {
-            None => run_foreground(&cli).await,
-            Some(ServerCommand::Start { background: false }) => run_foreground(&cli).await,
-            Some(ServerCommand::Start { background: true }) => {
+        Commands::Server { display, command } => match command {
+            None => {
+                configure_server_display(display)?;
+                run_foreground(&cli).await
+            }
+            Some(ServerCommand::Start {
+                background: false,
+                display: child_display,
+            }) => {
+                let merged = ServerDisplayArgs::merge(display, child_display);
+                configure_server_display(&merged)?;
+                run_foreground(&cli).await
+            }
+            Some(ServerCommand::Start {
+                background: true,
+                display: child_display,
+            }) => {
                 if probe_health(&base).await.is_some() {
                     println!("server already running at {base}");
                     return Ok(());
                 }
+                let merged = ServerDisplayArgs::merge(display, child_display);
+                configure_server_display(&merged)?;
                 spawn_daemon(port, &base)?;
                 let health = wait_ready(&base, Duration::from_secs(30)).await?;
                 print_output(
@@ -688,11 +844,23 @@ async fn dispatch(cli: Cli) -> Result<()> {
         }
         Commands::Info => {
             let engine = mybrowser_core::engine::status();
+            let configured_headless =
+                parse_headless(&env_str("MYBROWSER_HEADLESS").unwrap_or_else(|| "true".into()));
+            let configured_display = env_str("MYBROWSER_DISPLAY").or_else(|| {
+                env_str("MYBROWSER_VNC_PORT")
+                    .and_then(|raw| raw.parse::<u16>().ok())
+                    .and_then(|port| display_from_vnc_port(port).ok())
+            });
             let out = json!({
                 "home": paths::home(),
                 "engine": engine,
                 "profiles": paths::profiles_dir(),
-                "server": {"base": base, "running": probe_health(&base).await.is_some()},
+                "server": {
+                    "base": base,
+                    "running": probe_health(&base).await.is_some(),
+                    "displayMode": configured_headless.as_api_name(),
+                    "display": configured_display,
+                },
                 "activeTab": client.read_active_tab(),
                 "user": cli.user,
             });
@@ -2013,5 +2181,136 @@ mod tests {
             iso8601_utc(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
             "2023-11-14T22:13:20Z"
         );
+    }
+
+    #[test]
+    fn server_display_defaults_to_headless() {
+        let args = ServerDisplayArgs::default();
+        let res = resolve_server_display_with(&args, None, None, None, true, || None).unwrap();
+        assert_eq!(res.headless, Headless::On);
+        assert_eq!(res.display, None);
+    }
+
+    #[test]
+    fn server_display_cli_overrides_and_vnc_port() {
+        let args = ServerDisplayArgs {
+            headed: true,
+            vnc_port: Some(5901),
+            ..Default::default()
+        };
+        let res = resolve_server_display_with(&args, None, None, None, true, || None).unwrap();
+        assert_eq!(res.headless, Headless::Off);
+        assert_eq!(res.display.as_deref(), Some(":1"));
+
+        let args = ServerDisplayArgs {
+            headed: true,
+            display: Some("default".into()),
+            ..Default::default()
+        };
+        let res = resolve_server_display_with(&args, None, None, None, true, || None).unwrap();
+        assert_eq!(res.display.as_deref(), Some(":0"));
+    }
+
+    #[test]
+    fn server_display_headed_discovers_tigervnc() {
+        let args = ServerDisplayArgs {
+            headed: true,
+            ..Default::default()
+        };
+        let res = resolve_server_display_with(&args, Some("false"), None, None, true, || {
+            Some(":1".into())
+        })
+        .unwrap();
+        assert_eq!(res.headless, Headless::Off);
+        assert_eq!(res.display.as_deref(), Some(":1"));
+
+        let err = resolve_server_display_with(&args, Some("false"), None, None, true, || None)
+            .unwrap_err();
+        assert!(err.to_string().contains("requires an X display"));
+    }
+
+    #[test]
+    fn server_display_env_fallbacks() {
+        let args = ServerDisplayArgs {
+            headed: true,
+            ..Default::default()
+        };
+        let res = resolve_server_display_with(&args, None, Some(":0"), Some("5902"), true, || {
+            Some(":9".into())
+        })
+        .unwrap();
+        assert_eq!(res.display.as_deref(), Some(":0"));
+
+        let res = resolve_server_display_with(&args, None, None, Some("5902"), true, || {
+            Some(":9".into())
+        })
+        .unwrap();
+        assert_eq!(res.display.as_deref(), Some(":2"));
+    }
+
+    #[test]
+    fn server_display_rejects_conflicts_and_headless_display() {
+        let conflict = ServerDisplayArgs {
+            headed: true,
+            headless: true,
+            ..Default::default()
+        };
+        assert!(resolve_server_display_with(&conflict, None, None, None, true, || None).is_err());
+
+        let display_headless = ServerDisplayArgs {
+            headless: true,
+            display: Some(":1".into()),
+            ..Default::default()
+        };
+        assert!(
+            resolve_server_display_with(&display_headless, None, None, None, true, || None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn server_cli_parses_display_flags_before_and_after_start() {
+        let cli = Cli::try_parse_from([
+            "mybrowser",
+            "server",
+            "start",
+            "--background",
+            "--headed",
+            "--vnc-port",
+            "5901",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Server { display, command } => match command {
+                Some(ServerCommand::Start {
+                    background: true,
+                    display: child,
+                }) => {
+                    let merged = ServerDisplayArgs::merge(&display, &child);
+                    assert!(merged.headed);
+                    assert_eq!(merged.vnc_port, Some(5901));
+                }
+                _ => panic!("expected server start --background"),
+            },
+            _ => panic!("expected server command"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "mybrowser",
+            "server",
+            "--headed",
+            "--display",
+            ":2",
+            "start",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Server { display, command } => {
+                assert!(display.headed);
+                assert_eq!(display.display.as_deref(), Some(":2"));
+                assert!(matches!(command, Some(ServerCommand::Start { .. })));
+            }
+            _ => panic!("expected server command"),
+        }
     }
 }

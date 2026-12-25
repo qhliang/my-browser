@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use mybrowser_core::config::{AuthMode, Config};
+use mybrowser_core::config::{display_to_vnc_port, AuthMode, Config};
 use mybrowser_core::error::{Error, Result};
 use mybrowser_core::pool::{ContextPool, ProxyInput, SessionOptions};
 use mybrowser_core::{engine, paths};
@@ -275,6 +275,13 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "poolSize": pool_size,
         "activeUserIds": state.pool.active_user_ids(),
         "uptimeSeconds": state.started_at.elapsed().as_secs(),
+        "displayMode": state.config.headless.as_api_name(),
+        "display": state.config.display,
+        "vncPort": state
+            .config
+            .display
+            .as_deref()
+            .and_then(display_to_vnc_port),
     }))
 }
 

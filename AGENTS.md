@@ -94,4 +94,4 @@ MYBROWSER_ENGINE_ZIP=/path/to/camoucat-...zip ./target/debug/mybrowser install
 
 - Camoucat 159 字体分组（`fonts/groups.json`）与启动 prefs（`CAMOU_PREFS_*`）尚未与旧 Rust 驱动的字体/fingerprint 逻辑完全对齐；Linux 依赖系统 fontconfig 回退。
 - 会话文件目前只保存 cookie，不保存 localStorage / sessionStorage。
-- `MYBROWSER_HEADLESS=false` 在无 X11 的 Linux 上不可用（可用 `virtual` 走 Xvfb，或保持默认 headless）。
+- `MYBROWSER_HEADLESS=false`（或 `--headed`）在 Linux 上需要可用 X display：默认从 `/etc/cm-tigervnc/{display,port}` 或继承的 `$DISPLAY` 自动发现，也可用 `--display :N` / `--vnc-port 5900+N` 显式指定，并用 `MYBROWSER_XAUTHORITY` 提供需要的 X11 cookie；无 X11 时可用 `--virtual` 走 Xvfb，或保持默认 headless。

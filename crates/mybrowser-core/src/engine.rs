@@ -72,6 +72,8 @@ pub struct LaunchSpec {
     pub os: Vec<String>,
     pub proxy: Option<String>,
     pub window: Option<(u32, u32)>,
+    /// X display (`:N`) used when launching headed on Linux.
+    pub display: Option<String>,
     pub fingerprint_seed: Option<u64>,
     pub geoip: bool,
     pub humanize: bool,
@@ -140,6 +142,17 @@ pub fn build_launch_options(config: &Config, spec: &LaunchSpec) -> Result<Launch
         })
         .executable_path(executable);
 
+    if config.headless == Headless::Off {
+        if let Some(display) = &spec.display {
+            builder = builder.env("DISPLAY", display.clone());
+        }
+        if let Ok(xauthority) = std::env::var("MYBROWSER_XAUTHORITY") {
+            let xauthority = xauthority.trim();
+            if !xauthority.is_empty() {
+                builder = builder.env("XAUTHORITY", xauthority.to_string());
+            }
+        }
+    }
     if let Some(profile) = &spec.profile_dir {
         builder = builder.persistent_profile(profile.clone());
     }

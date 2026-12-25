@@ -81,6 +81,38 @@ mybrowser close
 
 全局参数：`--user <id>`、`--port <port>`、`--url <base>`、`--format json|text|plain`。
 
+### 显示模式（headless / headed / VNC）
+
+`mybrowser server` 默认以 headless 启动；需要看到浏览器窗口时可选择非 headless 模式（启动时选定，不支持运行时切换）：
+
+```bash
+# 默认 headless（无窗口，不依赖 X display）
+mybrowser server
+mybrowser server start --background
+
+# 非 headless：自动使用节点 TigerVNC 的 display
+mybrowser server --headed
+
+# 显式指定 X display（:1 对应 VNC 5901）
+mybrowser server --headed --display :1
+
+# 通过 VNC 端口指定，端口 = 5900 + display
+mybrowser server --headed --vnc-port 5901   # DISPLAY=:1
+mybrowser server --headed --vnc-port 5900   # DISPLAY=:0（系统默认 VNC）
+mybrowser server --headed --display default # 等价于 :0
+
+# 显示参数也可放在 server start 之后
+mybrowser server start --background --headed --vnc-port 5901
+
+# 保留原 Xvfb 虚拟显示模式（反检测用途，不用于 VNC 观看）
+mybrowser server --virtual
+```
+
+- `--headed` 未指定 `--display` / `--vnc-port` 时，按顺序查找：`/etc/cm-tigervnc/display` → `/etc/cm-tigervnc/port`（换算为 `5900+N → :N`）→ 环境变量 `DISPLAY`；Linux 上还要求 `/tmp/.X11-unix/X<N>` 存在，否则启动报错。
+- `--display/--vnc-port` 只能和 headed 模式搭配（`--headed` 或 `MYBROWSER_HEADLESS=false`），与 headless/virtual 同时使用会报错。
+- `--display` / `--vnc-port` 分别对应环境变量 `MYBROWSER_DISPLAY` / `MYBROWSER_VNC_PORT`；若 TigerVNC 需要 X11 cookie，可设置 `MYBROWSER_XAUTHORITY` 指定 `XAUTHORITY` 文件路径。
+- `mybrowser server status` 与 `GET /health` 会返回实际生效的 `displayMode`、`display`、`vncPort`。
+
 ## CLI 命令
 
 | 命令 | 说明 |
@@ -106,7 +138,7 @@ mybrowser close
 | `session save\|load\|list\|delete` | 本地会话管理（见下文） |
 | `run <file\|-> [--continue-on-error]` | 执行流水线脚本（每行一条命令） |
 | `install` | 下载/更新并改名 Camoucat 引擎 |
-| `server [start [--background]\|stop\|status]` | 服务生命周期 |
+| `server [start [--background] [--headed] [--display :N\|default] [--vnc-port P] [--virtual]\|stop\|status]` | 服务生命周期；默认 headless，`--headed` 可选非 headless（见「显示模式」） |
 | `health` / `info` / `version` | 诊断信息 |
 
 ### 流水线脚本
@@ -195,7 +227,10 @@ mybrowser session delete gmail --force  # 删除（非交互环境必须 --force
 | `MYBROWSER_API_KEY` | 空 | 受保护接口的 Bearer token |
 | `MYBROWSER_ADMIN_KEY` | 空 | 预留（`/stop` 管理接口） |
 | `MYBROWSER_ALLOW_PRIVATE_NETWORK` | 回环绑定为 true，否则 false | 是否允许访问 loopback/私有网段/元数据地址 |
-| `MYBROWSER_HEADLESS` | `true` | `true` / `false` / `virtual`（Linux Xvfb） |
+| `MYBROWSER_HEADLESS` | `true` | `true`（默认 headless）/ `false`（headed）/ `virtual`（Linux Xvfb） |
+| `MYBROWSER_DISPLAY` | 未设置 | headed 模式的 X display，如 `:1`；`default` = `:0` |
+| `MYBROWSER_VNC_PORT` | 未设置 | headed 模式按 VNC 端口指定 display（`5900 + N`，如 `5901` → `:1`） |
+| `MYBROWSER_XAUTHORITY` | 未设置 | headed 模式传给浏览器的 `XAUTHORITY` 路径（TigerVNC 需要 X11 cookie 时使用） |
 | `MYBROWSER_MAX_SESSIONS` | `50` | 最大浏览器进程数 |
 | `MYBROWSER_MAX_TABS` | `10` | 每个会话最大标签页数 |
 | `MYBROWSER_SESSION_TIMEOUT_SECS` | `1800` | 会话空闲清理秒数（最小 60） |
@@ -213,7 +248,7 @@ mybrowser session delete gmail --force  # 删除（非交互环境必须 --force
 
 默认地址 `http://127.0.0.1:9377`。需要鉴权时加 `Authorization: Bearer $MYBROWSER_API_KEY`。
 
-- `GET /health`、`GET /api/version`、`GET /presets`
+- `GET /health`（含 `displayMode` / `display` / `vncPort`）、`GET /api/version`、`GET /presets`
 - `POST /tabs` `{userId, sessionKey?, url?, preset?, locale?, proxy?:{host,port,username,password}, proxyProfile?, geoMode?, viewport?:{width,height}}` → `{tabId, targetId, url}`
 - `GET /tabs?userId=`、`DELETE /tabs/:tabId?userId=`、`DELETE /sessions/:userId`
 - `POST /tabs/:tabId/navigate` `{userId, url}`

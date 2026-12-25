@@ -266,6 +266,7 @@ impl ContextPool {
             os: os_list,
             proxy: proxy_url,
             window: None,
+            display: self.config.display.clone(),
             fingerprint_seed: None,
             geoip: false,
             humanize: std::env::var("MYBROWSER_HUMANIZE").is_ok(),
@@ -276,7 +277,12 @@ impl ContextPool {
             tracing::info!("engine not installed; downloading mybrowser engine");
             engine::ensure_installed().await?;
         }
-        tracing::info!(user = %key.user_id, session = %key.session_key, "launching browser");
+        tracing::info!(
+            user = %key.user_id,
+            session = %key.session_key,
+            display = ?self.config.display,
+            "launching browser"
+        );
         let launch_options = engine::build_launch_options(&self.config, &launch_spec)?;
         let browser = camoufox_juggler::launch_with_juggler(&launch_options)
             .await
@@ -1105,6 +1111,7 @@ mod tests {
             admin_key: None,
             allow_private_network: allow_private,
             headless: Headless::On,
+            display: None,
             max_sessions: 2,
             max_tabs_per_session: 2,
             session_idle_timeout_secs: 60,
