@@ -23,7 +23,9 @@ jobs:
       matrix:
         os:
           - ubuntu-22.04
-          - macos-latest
+          # macos-latest now maps to arm64 runners which are capacity
+          # constrained; macos-15-intel is the standard x86_64 macOS runner.
+          - macos-15-intel
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

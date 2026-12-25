@@ -280,7 +280,7 @@ vendor/camoufox-rust/     # 分叉自 Pedrvisk/camoufox-rust（MPL-2.0），改�
 
 ## CI 与发布
 
-- `.github/workflows/ci.yml`：push 分支 / PR / 手动触发，在 **ubuntu-22.04 与 macos-latest** 矩阵上运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、项目 crate 单元测试，并构建/运行 `mybrowser --version` 冒烟
+- `.github/workflows/ci.yml`：push 分支 / PR / 手动触发，在 **ubuntu-22.04 与 macos-15-intel** 矩阵上运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、项目 crate 单元测试，并构建/运行 `mybrowser --version` 冒烟
 - `.github/workflows/release.yml`：push tag `v*` 或手动触发（填写 tag），先调用 CI 通过 fmt/clippy/test，再在 `ubuntu-22.04` 上构建 `x86_64-unknown-linux-gnu` release，生成：
   - `mybrowser-<version>-linux-x86_64.tar.gz`（含 `mybrowser` 二进制、README、LICENSE）
   - `mybrowser-<version>-linux-x86_64.tar.gz.sha256`
